@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Sketch Pad with Grid (Dark Mode)</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <style>
+        html, body {
+            height: 100%;
+            margin: 0;
+            background: #181a1b;
+            color: #fff;
+            overflow: hidden;
+            touch-action: none;
+            overscroll-behavior: contain;
+        }
+        body {
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+            width: 100vw;
+            max-width: 100vw;
+            max-height: 100vh;
+        }
+        #toolbar {
+            background: #23272a;
+            padding: 4px 2px 4px 2px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            user-select: none;
+            flex-wrap: wrap;
+            font-size: 0.95em;
+        }
+        #toolbar label {
+            font-size: 0.95em;
+        }
+        #toolbar input[type="range"] {
+            width: 60px;
+            height: 18px;
+        }
+        #toolbar input[type="color"] {
+            width: 26px;
+            height: 26px;
+            border: none;
+            border-radius: 6px;
+            padding: 0;
+        }
+        #toolbar button {
+            font-size: 0.95em;
+            padding: 6px 10px;
+            border-radius: 6px;
+            border: none;
+            background: #4caf50;
+            color: #fff;
+            margin-left: 4px;
+        }
+        #sketchpad-container {
+            flex: 1;
+            position: relative;
+            overflow: hidden;
+            width: 100vw;
+            height: 100%;
+            max-width: 100vw;
+            max-height: 100vh;
+        }
+        canvas {
+            background: transparent;
+            display: block;
+            width: 100vw;
+            height: 100%;
+            max-width: 100vw;
+            max-height: 100vh;
+            cursor: crosshair;
+            touch-action: none;
+        }
+        label, input[type="range"] {
+            vertical-align: middle;
+        }
+        @media (max-width: 600px) {
+            #toolbar {
+                font-size: 1em;
+                gap: 6px;
+                padding: 4px 1px 4px 1px;
+            }
+            #toolbar input[type="range"] {
+                width: 45px;
+            }
+            #toolbar button {
+                font-size: 0.95em;
+                padding: 6px 6px;
+            }
+            #toolbar input[type="color"] {
+                width: 22px;
+                height: 22px;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div id="toolbar">
+        <label for="zoom">Zoom:</label>
+        <input type="range" id="zoom" min="0.5" max="3" step="0.01" value="1">
+        <span id="zoom-value">100%</span>
+        <label for="color">Pen:</label>
+        <input type="color" id="color" value="#ffffff">
+        <label for="size">Size:</label>
+        <input type="range" id="size" min="1" max="10" value="2">
+        <button id="clear">Clear</button>
+    </div>
+    <div id="sketchpad-container">
+    <canvas id="grid" style="position:absolute;left:0;top:0;z-index:0;"></canvas>
+    <canvas id="sketch" style="position:absolute;left:0;top:0;z-index:1;"></canvas>
+    </div>
+    <script>
+        const gridCanvas = document.getElementById('grid');
+        const sketchCanvas = document.getElementById('sketch');
+        const container = document.getElementById('sketchpad-container');
+        const zoomSlider = document.getElementById('zoom');
+        const zoomValue = document.getElementById('zoom-value');
+        const colorPicker = document.getElementById('color');
+        const sizeSlider = document.getElementById('size');
+        const clearBtn = document.getElementById('clear');
+
+        let zoom = 1;
+        let penColor = colorPicker.value;
+        let penSize = parseInt(sizeSlider.value, 10);
+
+        // Resize canvases to fit container
+        function resizeCanvases() {
+            const dpr = window.devicePixelRatio || 1;
+            const width = container.clientWidth;
+            const height = container.clientHeight;
+            [gridCanvas, sketchCanvas].forEach(canvas => {
+                canvas.width = width * dpr;
+                canvas.height = height * dpr;
+                canvas.style.width = width + 'px';
+                canvas.style.height = height + 'px';
+            });
+            gridCanvas.style.position = 'absolute';
+            gridCanvas.style.left = '0';
+            gridCanvas.style.top = '0';
+            gridCanvas.style.zIndex = '0';
+            sketchCanvas.style.position = 'absolute';
+            sketchCanvas.style.left = '0';
+            sketchCanvas.style.top = '0';
+            sketchCanvas.style.zIndex = '1';
+            drawGrid();
+            redrawSketch();
+        }
+
+        // Draw grid lines
+        function drawGrid() {
+            const ctx = gridCanvas.getContext('2d');
+            const dpr = window.devicePixelRatio || 1;
+            const width = gridCanvas.width;
+            const height = gridCanvas.height;
+            ctx.clearRect(0, 0, width, height);
+
+            ctx.save();
+            ctx.scale(dpr, dpr);
+            ctx.globalAlpha = 0.18;
+            ctx.strokeStyle = '#888';
+            ctx.lineWidth = 1;
+
+            // Grid spacing scales with zoom
+            const baseSpacing = 32;
+            const spacing = baseSpacing * zoom;
+
+            for (let x = 0; x < width / dpr; x += spacing) {
+                ctx.beginPath();
+                ctx.moveTo(x, 0);
+                ctx.lineTo(x, height / dpr);
+                ctx.stroke();
+            }
+            for (let y = 0; y < height / dpr; y += spacing) {
+                ctx.beginPath();
+                ctx.moveTo(0, y);
+                ctx.lineTo(width / dpr, y);
+                ctx.stroke();
+            }
+            ctx.restore();
+        }
+
+        // Sketching logic
+        let drawing = false;
+        let last = null;
+        let sketchData = [];
+
+        // Get pointer position in logical (unzoomed) coordinates
+        function getPointerPos(e) {
+            const rect = sketchCanvas.getBoundingClientRect();
+            let px, py;
+            if (e.touches) {
+                px = (e.touches[0].clientX - rect.left);
+                py = (e.touches[0].clientY - rect.top);
+            } else {
+                px = (e.clientX - rect.left);
+                py = (e.clientY - rect.top);
+            }
+            // Convert to logical coordinates (divide by zoom)
+            return { x: px / zoom, y: py / zoom };
+        }
+
+        function startDraw(e) {
+            drawing = true;
+            last = getPointerPos(e);
+            sketchData.push({
+                color: penColor,
+                size: penSize,
+                points: [last]
+            });
+            e.preventDefault();
+        }
+
+        function draw(e) {
+            if (!drawing) return;
+            const pos = getPointerPos(e);
+            // Draw only the latest segment for performance
+            const ctx = sketchCanvas.getContext('2d');
+            const dpr = window.devicePixelRatio || 1;
+            ctx.save();
+            ctx.scale(dpr, dpr);
+            ctx.strokeStyle = penColor;
+            ctx.lineWidth = penSize;
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            // Transform logical to pixel for drawing
+            ctx.moveTo(last.x * zoom, last.y * zoom);
+            ctx.lineTo(pos.x * zoom, pos.y * zoom);
+            ctx.stroke();
+            ctx.restore();
+            last = pos;
+            sketchData[sketchData.length - 1].points.push(pos);
+            e.preventDefault();
+        }
+
+        function endDraw(e) {
+            drawing = false;
+            last = null;
+            e.preventDefault();
+        }
+
+        function redrawSketch() {
+            const ctx = sketchCanvas.getContext('2d');
+            const dpr = window.devicePixelRatio || 1;
+            ctx.clearRect(0, 0, sketchCanvas.width, sketchCanvas.height);
+            ctx.save();
+            ctx.scale(dpr, dpr);
+            for (const stroke of sketchData) {
+                ctx.strokeStyle = stroke.color;
+                ctx.lineWidth = stroke.size;
+                ctx.lineCap = 'round';
+                ctx.beginPath();
+                for (let i = 1; i < stroke.points.length; i++) {
+                    // Transform logical to pixel for drawing
+                    ctx.moveTo(stroke.points[i - 1].x * zoom, stroke.points[i - 1].y * zoom);
+                    ctx.lineTo(stroke.points[i].x * zoom, stroke.points[i].y * zoom);
+                }
+                ctx.stroke();
+            }
+            ctx.restore();
+        }
+
+        // Zoom logic
+        zoomSlider.addEventListener('input', () => {
+            zoom = parseFloat(zoomSlider.value);
+            zoomValue.textContent = Math.round(zoom * 100) + '%';
+            drawGrid();
+            redrawSketch();
+        });
+
+        // Pen color and size
+        colorPicker.addEventListener('input', () => {
+            penColor = colorPicker.value;
+        });
+        sizeSlider.addEventListener('input', () => {
+            penSize = parseInt(sizeSlider.value, 10);
+        });
+
+        // Clear
+        clearBtn.addEventListener('click', () => {
+            sketchData = [];
+            redrawSketch();
+        });
+
+        // Drawing events
+        sketchCanvas.addEventListener('mousedown', startDraw);
+        sketchCanvas.addEventListener('mousemove', draw);
+        sketchCanvas.addEventListener('mouseup', endDraw);
+        sketchCanvas.addEventListener('mouseleave', endDraw);
+
+        sketchCanvas.addEventListener('touchstart', startDraw, { passive: false });
+        sketchCanvas.addEventListener('touchmove', draw, { passive: false });
+        sketchCanvas.addEventListener('touchend', endDraw, { passive: false });
+
+        // Handle resizing
+        window.addEventListener('resize', resizeCanvases);
+
+        // Initial setup
+        resizeCanvases();
+        zoomValue.textContent = Math.round(zoom * 100) + '%';
+    </script>
+</body>
+</html>
